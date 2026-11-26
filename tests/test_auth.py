@@ -19,6 +19,7 @@ class AuthenticationTests(unittest.TestCase):
                 "DATABASE",
                 "TESTING",
                 "DEBUG",
+                "IS_PRODUCTION",
                 "WTF_CSRF_ENABLED",
                 "MAIL_SERVER",
                 "MAIL_DEFAULT_SENDER",
@@ -28,6 +29,7 @@ class AuthenticationTests(unittest.TestCase):
         app.config["DATABASE"] = Path(self.temp_dir.name) / "auth-test.sqlite3"
         app.config["TESTING"] = True
         app.config["DEBUG"] = False
+        app.config["IS_PRODUCTION"] = False
         app.config["WTF_CSRF_ENABLED"] = True
         app.config["MAIL_SERVER"] = "smtp.example.com"
         app.config["MAIL_DEFAULT_SENDER"] = "TaskFlow <no-reply@example.com>"
@@ -142,7 +144,7 @@ class AuthenticationTests(unittest.TestCase):
         self.assertIn(b"Abhinav S.", self.client.get("/profile").data)
         self.assertIsNotNone(self.get_user("abhinav.s@example.com"))
 
-    def test_legacy_task_claim_and_user_isolation(self):
+    def test_legacy_task_claim_requires_operator_and_user_isolation(self):
         connection = sqlite3.connect(app.config["DATABASE"])
         try:
             connection.execute(
@@ -154,6 +156,21 @@ class AuthenticationTests(unittest.TestCase):
 
         alice = app.test_client()
         self.assertEqual(self.register(alice).status_code, 302)
+        self.assertNotIn(b"Existing personal task", alice.get("/").data)
+        connection = sqlite3.connect(app.config["DATABASE"])
+        try:
+            unowned = connection.execute(
+                "SELECT user_id FROM tasks WHERE title = 'Existing personal task'"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertIsNone(unowned[0])
+
+        claim = app.test_cli_runner().invoke(
+            args=["claim-legacy-tasks", "abhinav@example.com"]
+        )
+        self.assertIsNone(claim.exception)
+        self.assertIn("Assigned 1 legacy tasks", claim.output)
         self.assertIn(b"Existing personal task", alice.get("/").data)
 
         alice_add = self.post_form(
@@ -250,6 +267,41 @@ class AuthenticationTests(unittest.TestCase):
             self.get_user("abhinav@example.com")[3], "new-secure-pass-456"
         ))
         self.assertEqual(self.client.get(reset_path).status_code, 302)
+
+    def test_password_reset_uses_configured_origin_not_request_host(self):
+        self.assertEqual(self.register(self.client).status_code, 302)
+        app.config["WTF_CSRF_ENABLED"] = False
+        with patch("app.send_password_reset_email") as send_email:
+            response = self.client.post(
+                "/forgot-password",
+                data={"email": "abhinav@example.com"},
+                headers={"Host": "attacker.example"},
+            )
+        self.assertEqual(response.status_code, 302)
+        reset_url = send_email.call_args.args[1]
+        self.assertEqual(urlparse(reset_url).netloc, "taskflow.example")
+
+    def test_production_password_reset_requires_configured_origin(self):
+        self.assertEqual(self.register(self.client).status_code, 302)
+        app.config["IS_PRODUCTION"] = True
+        app.config["PUBLIC_BASE_URL"] = ""
+        app.config["WTF_CSRF_ENABLED"] = False
+        with patch("app.send_password_reset_email") as send_email:
+            response = self.client.post(
+                "/forgot-password",
+                data={"email": "abhinav@example.com"},
+                headers={"Host": "attacker.example"},
+            )
+        self.assertEqual(response.status_code, 200)
+        send_email.assert_not_called()
+        connection = sqlite3.connect(app.config["DATABASE"])
+        try:
+            token_count = connection.execute(
+                "SELECT COUNT(*) FROM password_reset_tokens"
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(token_count, 0)
 
     def test_csrf_protection_and_invalid_registration(self):
         anonymous = app.test_client()

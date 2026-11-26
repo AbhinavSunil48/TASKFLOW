@@ -10,7 +10,9 @@ from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from functools import wraps
 from pathlib import Path
+from urllib.parse import urlsplit
 
+import click
 from flask import (
     Flask,
     Response,
@@ -33,11 +35,20 @@ DEFAULT_CATEGORY = "General"
 
 app = Flask(__name__)
 
+IS_PRODUCTION = (
+    os.environ.get("RENDER", "").lower() in {"1", "true", "yes"}
+    or os.environ.get("APP_ENV", "").lower() == "production"
+    or os.environ.get("FLASK_ENV", "").lower() == "production"
+)
+
 
 def load_secret_key():
     configured_key = os.environ.get("SECRET_KEY")
     if configured_key:
         return configured_key
+
+    if IS_PRODUCTION:
+        raise RuntimeError("SECRET_KEY must be configured in production.")
 
     secret_file = Path(app.instance_path) / "taskflow.secret"
     secret_file.parent.mkdir(parents=True, exist_ok=True)
@@ -54,12 +65,22 @@ def load_secret_key():
 
 
 app.config["SECRET_KEY"] = load_secret_key()
-app.config["DATABASE"] = Path(app.instance_path) / "todos.sqlite3"
+app.config["IS_PRODUCTION"] = IS_PRODUCTION
+database_path = os.environ.get("DATABASE_PATH")
+app.config["DATABASE"] = (
+    Path(database_path) if database_path else Path(app.instance_path) / "todos.sqlite3"
+)
+app.config["DEBUG"] = (
+    not IS_PRODUCTION and os.environ.get("FLASK_DEBUG", "").lower() in {"1", "true"}
+)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["SESSION_COOKIE_SECURE"] = os.environ.get(
-    "SESSION_COOKIE_SECURE", "0"
-).lower() in {"1", "true", "yes"}
+app.config["SESSION_COOKIE_SECURE"] = (
+    True
+    if IS_PRODUCTION
+    else os.environ.get("SESSION_COOKIE_SECURE", "0").lower()
+    in {"1", "true", "yes"}
+)
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 app.config["MAIL_SERVER"] = os.environ.get("MAIL_SERVER")
 app.config["MAIL_PORT"] = int(os.environ.get("MAIL_PORT", "587"))
@@ -67,6 +88,21 @@ app.config["MAIL_USERNAME"] = os.environ.get("MAIL_USERNAME")
 app.config["MAIL_PASSWORD"] = os.environ.get("MAIL_PASSWORD")
 app.config["MAIL_DEFAULT_SENDER"] = os.environ.get("MAIL_DEFAULT_SENDER")
 app.config["PUBLIC_BASE_URL"] = os.environ.get("PUBLIC_BASE_URL")
+if app.config["PUBLIC_BASE_URL"]:
+    app.config["PUBLIC_BASE_URL"] = app.config["PUBLIC_BASE_URL"].rstrip("/")
+    public_url_parts = urlsplit(app.config["PUBLIC_BASE_URL"])
+    if (
+        not public_url_parts.hostname
+        or public_url_parts.username
+        or public_url_parts.password
+        or public_url_parts.query
+        or public_url_parts.fragment
+        or public_url_parts.scheme not in {"http", "https"}
+        or (IS_PRODUCTION and public_url_parts.scheme != "https")
+    ):
+        raise RuntimeError("PUBLIC_BASE_URL must be a valid canonical HTTPS URL.")
+elif IS_PRODUCTION:
+    raise RuntimeError("PUBLIC_BASE_URL must be configured in production.")
 app.config["MAIL_USE_TLS"] = os.environ.get("MAIL_USE_TLS", "1").lower() in {
     "1",
     "true",
@@ -212,6 +248,14 @@ def reset_serializer():
     )
 
 
+def password_reset_base_url():
+    if app.config["PUBLIC_BASE_URL"]:
+        return app.config["PUBLIC_BASE_URL"]
+    if app.config.get("IS_PRODUCTION"):
+        return None
+    return request.url_root.rstrip("/")
+
+
 def send_password_reset_email(email, reset_url):
     mail_server = app.config["MAIL_SERVER"]
     if not mail_server:
@@ -286,6 +330,28 @@ def get_task(task_id):
     if task is None:
         abort(404)
     return task
+
+
+@app.cli.command("claim-legacy-tasks")
+@click.argument("email")
+def claim_legacy_tasks(email):
+    """Assign unowned legacy tasks to an existing account (operator-only)."""
+    email = normalize_email(email)
+    if not is_valid_email(email):
+        raise click.ClickException("Provide a valid email address.")
+
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    user = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+    if user is None:
+        db.rollback()
+        raise click.ClickException("No account exists for that email address.")
+
+    result = db.execute(
+        "UPDATE tasks SET user_id = ? WHERE user_id IS NULL", (user["id"],)
+    )
+    db.commit()
+    click.echo(f"Assigned {result.rowcount} legacy tasks to {email}.")
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -502,9 +568,6 @@ def register():
             db = get_db()
             try:
                 db.execute("BEGIN IMMEDIATE")
-                is_first_user = db.execute(
-                    "SELECT COUNT(*) = 0 FROM users"
-                ).fetchone()[0]
                 cursor = db.execute(
                     """
                     INSERT INTO users (full_name, email, password_hash)
@@ -513,11 +576,6 @@ def register():
                     (full_name, email, generate_password_hash(password)),
                 )
                 user_id = cursor.lastrowid
-                if is_first_user:
-                    db.execute(
-                        "UPDATE tasks SET user_id = ? WHERE user_id IS NULL",
-                        (user_id,),
-                    )
                 db.commit()
             except sqlite3.IntegrityError:
                 db.rollback()
@@ -611,6 +669,17 @@ def forgot_password():
             flash("Enter a valid email address.", "error")
             return render_template("forgot_password.html", email=email)
 
+        public_base_url = password_reset_base_url()
+        if public_base_url is None:
+            app.logger.error(
+                "Password reset is unavailable; configure PUBLIC_BASE_URL."
+            )
+            flash(
+                "Password reset email is not configured. Please contact the administrator.",
+                "error",
+            )
+            return render_template("forgot_password.html", email=email)
+
         sender = app.config["MAIL_DEFAULT_SENDER"] or app.config["MAIL_USERNAME"]
         if not app.debug and (not app.config["MAIL_SERVER"] or not sender):
             app.logger.error(
@@ -648,10 +717,9 @@ def forgot_password():
                 (token_hash, user["id"], now + 3600),
             )
             db.commit()
-            public_url = (
-                app.config["PUBLIC_BASE_URL"] or request.url_root
-            ).rstrip("/")
-            reset_url = f"{public_url}{url_for('reset_password', token=token)}"
+            reset_url = (
+                f"{public_base_url}{url_for('reset_password', token=token)}"
+            )
             try:
                 send_password_reset_email(email, reset_url)
             except (OSError, RuntimeError, smtplib.SMTPException):
@@ -741,4 +809,4 @@ with app.app_context():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=app.config["DEBUG"])
