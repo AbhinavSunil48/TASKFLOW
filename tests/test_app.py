@@ -12,9 +12,14 @@ from werkzeug.security import generate_password_hash
 class TaskManagerTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.original_database = app.config["DATABASE"]
+        self.original_database_config = {
+            key: app.config[key]
+            for key in ("DATABASE", "DATABASE_URL", "DATABASE_BACKEND")
+        }
         self.original_csrf = app.config["WTF_CSRF_ENABLED"]
         app.config["DATABASE"] = Path(self.temp_dir.name) / "test.sqlite3"
+        app.config["DATABASE_URL"] = None
+        app.config["DATABASE_BACKEND"] = "sqlite"
         app.config["WTF_CSRF_ENABLED"] = False
         with app.app_context():
             init_db()
@@ -36,7 +41,8 @@ class TaskManagerTests(unittest.TestCase):
             session["user_id"] = user_id
 
     def tearDown(self):
-        app.config["DATABASE"] = self.original_database
+        for key, value in self.original_database_config.items():
+            app.config[key] = value
         app.config["WTF_CSRF_ENABLED"] = self.original_csrf
         self.temp_dir.cleanup()
 

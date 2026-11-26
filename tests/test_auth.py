@@ -17,6 +17,8 @@ class AuthenticationTests(unittest.TestCase):
             key: app.config[key]
             for key in (
                 "DATABASE",
+                "DATABASE_URL",
+                "DATABASE_BACKEND",
                 "TESTING",
                 "DEBUG",
                 "IS_PRODUCTION",
@@ -27,6 +29,8 @@ class AuthenticationTests(unittest.TestCase):
             )
         }
         app.config["DATABASE"] = Path(self.temp_dir.name) / "auth-test.sqlite3"
+        app.config["DATABASE_URL"] = None
+        app.config["DATABASE_BACKEND"] = "sqlite"
         app.config["TESTING"] = True
         app.config["DEBUG"] = False
         app.config["IS_PRODUCTION"] = False

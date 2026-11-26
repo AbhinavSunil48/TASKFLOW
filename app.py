@@ -13,6 +13,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import click
+import psycopg
+from psycopg.rows import dict_row
 from flask import (
     Flask,
     Response,
@@ -66,6 +68,12 @@ def load_secret_key():
 
 app.config["SECRET_KEY"] = load_secret_key()
 app.config["IS_PRODUCTION"] = IS_PRODUCTION
+app.config["DATABASE_URL"] = os.environ.get("DATABASE_URL")
+app.config["DATABASE_BACKEND"] = (
+    "postgresql" if app.config["DATABASE_URL"] else "sqlite"
+)
+if IS_PRODUCTION and app.config["DATABASE_BACKEND"] != "postgresql":
+    raise RuntimeError("DATABASE_URL must be configured for production.")
 database_path = os.environ.get("DATABASE_PATH")
 app.config["DATABASE"] = (
     Path(database_path) if database_path else Path(app.instance_path) / "todos.sqlite3"
@@ -112,12 +120,40 @@ app.config["MAIL_USE_TLS"] = os.environ.get("MAIL_USE_TLS", "1").lower() in {
 csrf = CSRFProtect(app)
 
 
+def prepare_postgres_query(query, parameters):
+    if isinstance(parameters, dict):
+        query = re.sub(r":([A-Za-z_][A-Za-z0-9_]*)", r"%(\1)s", query)
+    else:
+        query = query.replace("?", "%s")
+    return re.sub(r"\bLIKE\b", "ILIKE", query, flags=re.IGNORECASE)
+
+
+class PostgreSQLConnection:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute(self, query, parameters=()):
+        query = prepare_postgres_query(query, parameters)
+        return self.connection.execute(query, parameters)
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+
 def get_db():
     if "db" not in g:
-        app.config["DATABASE"].parent.mkdir(parents=True, exist_ok=True)
-        g.db = sqlite3.connect(app.config["DATABASE"])
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
+        if app.config["DATABASE_BACKEND"] == "postgresql":
+            connection = psycopg.connect(
+                app.config["DATABASE_URL"],
+                row_factory=dict_row,
+                connect_timeout=10,
+            )
+            g.db = PostgreSQLConnection(connection)
+        else:
+            app.config["DATABASE"].parent.mkdir(parents=True, exist_ok=True)
+            g.db = sqlite3.connect(app.config["DATABASE"])
+            g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
 
 
@@ -128,53 +164,120 @@ def close_db(_error=None):
         db.close()
 
 
+def begin_write_transaction(db):
+    statement = (
+        "BEGIN IMMEDIATE"
+        if app.config["DATABASE_BACKEND"] == "sqlite"
+        else "BEGIN"
+    )
+    db.execute(statement)
+
+
 def init_db():
     db = get_db()
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            full_name TEXT NOT NULL,
-            email TEXT NOT NULL COLLATE NOCASE UNIQUE,
-            password_hash TEXT NOT NULL,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    if app.config["DATABASE_BACKEND"] == "postgresql":
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id BIGSERIAL PRIMARY KEY,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
         )
-        """
-    )
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tasks (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            title TEXT NOT NULL,
-            completed INTEGER NOT NULL DEFAULT 0,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            due_at TEXT,
-            description TEXT NOT NULL DEFAULT '',
-            priority TEXT NOT NULL DEFAULT 'Medium',
-            category TEXT NOT NULL DEFAULT 'General',
-            user_id INTEGER REFERENCES users(id) ON DELETE CASCADE
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id BIGSERIAL PRIMARY KEY,
+                title TEXT NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                due_at TEXT,
+                description TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'Medium',
+                category TEXT NOT NULL DEFAULT 'General',
+                user_id BIGINT REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
         )
-        """
-    )
-    db.execute(
-        """
-        CREATE TABLE IF NOT EXISTS password_reset_tokens (
-            token_hash TEXT PRIMARY KEY,
-            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            expires_at INTEGER NOT NULL,
-            used_at INTEGER
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at BIGINT NOT NULL,
+                used_at BIGINT
+            )
+            """
         )
-        """
-    )
-
-    columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
-    migrations = {
-        "due_at": "TEXT",
-        "description": "TEXT NOT NULL DEFAULT ''",
-        "priority": "TEXT NOT NULL DEFAULT 'Medium'",
-        "category": "TEXT NOT NULL DEFAULT 'General'",
-        "user_id": "INTEGER REFERENCES users(id) ON DELETE CASCADE",
-    }
+        columns = {
+            row["column_name"]
+            for row in db.execute(
+                """
+                SELECT column_name
+                FROM information_schema.columns
+                WHERE table_schema = current_schema() AND table_name = 'tasks'
+                """
+            ).fetchall()
+        }
+        migrations = {
+            "due_at": "TEXT",
+            "description": "TEXT NOT NULL DEFAULT ''",
+            "priority": "TEXT NOT NULL DEFAULT 'Medium'",
+            "category": "TEXT NOT NULL DEFAULT 'General'",
+            "user_id": "BIGINT REFERENCES users(id) ON DELETE CASCADE",
+        }
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower "
+            "ON users (LOWER(email))"
+        )
+    else:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                full_name TEXT NOT NULL,
+                email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                due_at TEXT,
+                description TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'Medium',
+                category TEXT NOT NULL DEFAULT 'General',
+                user_id INTEGER REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at INTEGER NOT NULL,
+                used_at INTEGER
+            )
+            """
+        )
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+        migrations = {
+            "due_at": "TEXT",
+            "description": "TEXT NOT NULL DEFAULT ''",
+            "priority": "TEXT NOT NULL DEFAULT 'Medium'",
+            "category": "TEXT NOT NULL DEFAULT 'General'",
+            "user_id": "INTEGER REFERENCES users(id) ON DELETE CASCADE",
+        }
     for column, definition in migrations.items():
         if column not in columns:
             db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {definition}")
@@ -341,7 +444,7 @@ def claim_legacy_tasks(email):
         raise click.ClickException("Provide a valid email address.")
 
     db = get_db()
-    db.execute("BEGIN IMMEDIATE")
+    begin_write_transaction(db)
     user = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
     if user is None:
         db.rollback()
@@ -382,9 +485,12 @@ def index():
         """
         SELECT
             COUNT(*) AS total,
-            COALESCE(SUM(completed = 1), 0) AS completed,
-            COALESCE(SUM(completed = 0), 0) AS pending,
-            COALESCE(SUM(completed = 0 AND due_at IS NOT NULL AND due_at <= ?), 0)
+            COALESCE(SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END), 0) AS completed,
+            COALESCE(SUM(CASE WHEN completed = 0 THEN 1 ELSE 0 END), 0) AS pending,
+            COALESCE(SUM(CASE
+                WHEN completed = 0 AND due_at IS NOT NULL AND due_at <= ? THEN 1
+                ELSE 0
+            END), 0)
                 AS overdue
         FROM tasks
         WHERE user_id = ?
@@ -473,7 +579,7 @@ def export_tasks():
         (g.user["id"],),
     ).fetchall()
     response = Response(
-        json.dumps([dict(task) for task in tasks], indent=2),
+        json.dumps([dict(task) for task in tasks], indent=2, default=str),
         mimetype="application/json",
     )
     response.headers["Content-Disposition"] = 'attachment; filename="tasks.json"'
@@ -567,17 +673,25 @@ def register():
         else:
             db = get_db()
             try:
-                db.execute("BEGIN IMMEDIATE")
-                cursor = db.execute(
-                    """
+                begin_write_transaction(db)
+                insert_user = """
                     INSERT INTO users (full_name, email, password_hash)
                     VALUES (?, ?, ?)
-                    """,
-                    (full_name, email, generate_password_hash(password)),
-                )
-                user_id = cursor.lastrowid
+                """
+                if app.config["DATABASE_BACKEND"] == "postgresql":
+                    cursor = db.execute(
+                        insert_user + " RETURNING id",
+                        (full_name, email, generate_password_hash(password)),
+                    )
+                    user_id = cursor.fetchone()["id"]
+                else:
+                    cursor = db.execute(
+                        insert_user,
+                        (full_name, email, generate_password_hash(password)),
+                    )
+                    user_id = cursor.lastrowid
                 db.commit()
-            except sqlite3.IntegrityError:
+            except (sqlite3.IntegrityError, psycopg.IntegrityError):
                 db.rollback()
                 flash("An account with that email already exists.", "error")
                 return render_template(
@@ -651,7 +765,7 @@ def profile():
                     (full_name, email, g.user["id"]),
                 )
                 db.commit()
-            except sqlite3.IntegrityError:
+            except (sqlite3.IntegrityError, psycopg.IntegrityError):
                 db.rollback()
                 flash("That email address is already in use.", "error")
             else:
@@ -775,16 +889,15 @@ def reset_password(token):
             flash(error, "error")
             return render_template("reset_password.html", token=token)
 
-        db.execute("BEGIN IMMEDIATE")
-        still_valid = db.execute(
+        consumed = db.execute(
             """
-            SELECT token_hash
-            FROM password_reset_tokens
+            UPDATE password_reset_tokens
+            SET used_at = ?
             WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?
             """,
-            (token_hash, user_id, now),
-        ).fetchone()
-        if still_valid is None:
+            (now, token_hash, user_id, now),
+        )
+        if consumed.rowcount == 0:
             db.rollback()
             flash("That password reset link has already been used.", "error")
             return redirect(url_for("forgot_password"))
@@ -794,7 +907,11 @@ def reset_password(token):
             (generate_password_hash(password), user_id),
         )
         db.execute(
-            "UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ?",
+            """
+            UPDATE password_reset_tokens
+            SET used_at = ?
+            WHERE user_id = ? AND used_at IS NULL
+            """,
             (now, user_id),
         )
         db.commit()
