@@ -1,0 +1,35 @@
+{% extends "auth_base.html" %}
+
+{% block title %}Sign in | TaskFlow{% endblock %}
+
+{% block content %}
+  <header class="auth-heading">
+    <p class="eyebrow">WELCOME BACK</p>
+    <h2>Sign in to TaskFlow</h2>
+    <p>Pick up right where you left off.</p>
+  </header>
+  <form class="auth-form" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label for="email">Email address</label>
+    <input id="email" name="email" type="email" autocomplete="email"
+           maxlength="254" value="{{ email }}" placeholder="you@example.com" required>
+
+    <label for="password">Password</label>
+    <div class="password-field">
+      <input id="password" name="password" type="password"
+             autocomplete="current-password" maxlength="128" required>
+      <button class="password-toggle" type="button" data-password-toggle="#password"
+              aria-controls="password" aria-label="Show password">Show</button>
+    </div>
+
+    <div class="login-options">
+      <label class="checkbox-label">
+        <input type="checkbox" name="remember" value="1">
+        <span>Remember me</span>
+      </label>
+      <a href="{{ url_for('forgot_password') }}">Forgot password?</a>
+    </div>
+    <button class="button button-primary auth-submit" type="submit">Sign in</button>
+  </form>
+  <p class="auth-switch">New to TaskFlow? <a href="{{ url_for('register') }}">Create an account</a></p>
+{% endblock %}

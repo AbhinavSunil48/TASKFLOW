@@ -1,0 +1,250 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard | TaskFlow{% endblock %}
+
+{% block content %}
+  <section class="page-heading" id="overview">
+    <div>
+      <p class="eyebrow">YOUR OVERVIEW</p>
+      <h1>Make room for <span>what matters.</span></h1>
+      <p class="heading-copy">A clear view of your tasks helps you make steady progress.</p>
+    </div>
+    <a class="button button-primary heading-action" href="#new-task">
+      <span aria-hidden="true">＋</span> New task
+    </a>
+  </section>
+
+  {% if stats.overdue %}
+    <section class="alert-banner" role="status">
+      <span class="alert-icon" aria-hidden="true">!</span>
+      <p><strong>{{ stats.overdue }} task{% if stats.overdue != 1 %}s are{% else %} is{% endif %} overdue.</strong>
+        Take a look and decide what to tackle next.</p>
+      <a href="#task-list">View tasks <span aria-hidden="true">→</span></a>
+    </section>
+  {% endif %}
+
+  <section class="stats-grid" aria-label="Task summary">
+    <article class="stat-card">
+      <div class="stat-top"><span>Total tasks</span><span class="stat-icon green">T</span></div>
+      <strong class="stat-number">{{ stats.total }}</strong>
+      <span class="stat-caption">All the things on your plate</span>
+    </article>
+    <article class="stat-card">
+      <div class="stat-top"><span>Completed</span><span class="stat-icon mint">✓</span></div>
+      <strong class="stat-number">{{ stats.completed }}</strong>
+      <span class="stat-caption">Tasks you have finished</span>
+    </article>
+    <article class="stat-card">
+      <div class="stat-top"><span>Pending</span><span class="stat-icon amber">◷</span></div>
+      <strong class="stat-number">{{ stats.pending }}</strong>
+      <span class="stat-caption">Still waiting for your focus</span>
+    </article>
+    <article class="stat-card{% if stats.overdue %} stat-overdue{% endif %}">
+      <div class="stat-top"><span>Overdue</span><span class="stat-icon rose">!</span></div>
+      <strong class="stat-number">{{ stats.overdue }}</strong>
+      <span class="stat-caption">Past their due date</span>
+    </article>
+  </section>
+
+  <div class="dashboard-grid">
+    <section class="task-panel" id="task-list">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">STAY ON TRACK</p>
+          <h2>Your tasks <span class="count-pill">{{ tasks|length }}</span></h2>
+        </div>
+      </div>
+
+      <form class="filter-bar" method="get" action="{{ url_for('index') }}">
+        <label class="search-field">
+          <span aria-hidden="true">⌕</span>
+          <span class="sr-only">Search task titles</span>
+          <input type="search" name="q" value="{{ search }}" placeholder="Search tasks...">
+        </label>
+        <label>
+          <span class="sr-only">Task status</span>
+          <select name="status">
+            <option value="all"{% if status == 'all' %} selected{% endif %}>All tasks</option>
+            <option value="pending"{% if status == 'pending' %} selected{% endif %}>Pending</option>
+            <option value="completed"{% if status == 'completed' %} selected{% endif %}>Completed</option>
+          </select>
+        </label>
+        <label>
+          <span class="sr-only">Priority</span>
+          <select name="priority">
+            <option value="all"{% if priority_filter == 'all' %} selected{% endif %}>Any priority</option>
+            {% for option in priorities %}
+              <option value="{{ option }}"{% if priority_filter == option %} selected{% endif %}>
+                {{ option }} priority
+              </option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>
+          <span class="sr-only">Sort by due date</span>
+          <select name="sort">
+            <option value="due_asc"{% if sort == 'due_asc' %} selected{% endif %}>Due date ↑</option>
+            <option value="due_desc"{% if sort == 'due_desc' %} selected{% endif %}>Due date ↓</option>
+          </select>
+        </label>
+        <button class="button button-filter" type="submit">Apply</button>
+        {% if search or status != 'all' or priority_filter != 'all' or sort != 'due_asc' %}
+          <a class="clear-filters" href="{{ url_for('index') }}">Clear</a>
+        {% endif %}
+      </form>
+
+      {% if tasks %}
+        <div class="task-list">
+          {% for task in tasks %}
+            <article class="task-card{% if task.completed %} is-complete{% endif %}{% if task.id in overdue_ids %} is-overdue{% endif %}">
+              <form class="complete-form" method="post"
+                    action="{{ url_for('toggle_task', task_id=task.id) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="complete-button" type="submit"
+                        aria-label="{% if task.completed %}Reopen{% else %}Complete{% endif %} {{ task.title }}">
+                  {% if task.completed %}<span aria-hidden="true">✓</span>{% endif %}
+                </button>
+              </form>
+              <div class="task-body">
+                <div class="task-title-row">
+                  <h3>{{ task.title }}</h3>
+                  {% if task.priority == 'High' %}
+                    <span class="priority-badge priority-high">High</span>
+                  {% elif task.priority == 'Low' %}
+                    <span class="priority-badge priority-low">Low</span>
+                  {% else %}
+                    <span class="priority-badge priority-medium">Medium</span>
+                  {% endif %}
+                </div>
+                {% if task.description %}
+                  <p class="task-description">{{ task.description }}</p>
+                {% endif %}
+                <div class="task-meta">
+                  <span class="category-badge">{{ task.category }}</span>
+                  {% if task.due_at %}
+                    <span class="due-label{% if task.id in overdue_ids %} due-overdue{% endif %}">
+                      <span aria-hidden="true">◷</span>
+                      {% if task.id in overdue_ids %}Overdue · {% else %}Due · {% endif %}
+                      <time datetime="{{ task.due_at }}">{{ task.due_at|replace("T", " ") }}</time>
+                    </span>
+                  {% else %}
+                    <span class="due-label no-due">No due date</span>
+                  {% endif %}
+                </div>
+              </div>
+              <div class="task-actions">
+                <a class="action-button" href="{{ url_for('edit_task', task_id=task.id) }}"
+                   aria-label="Edit {{ task.title }}">Edit</a>
+                <form method="post" action="{{ url_for('delete_task', task_id=task.id) }}"
+                      data-confirm="Delete this task? This action cannot be undone.">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button class="action-button action-delete" type="submit"
+                          aria-label="Delete {{ task.title }}">Delete</button>
+                </form>
+              </div>
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state">
+          <span class="empty-mark" aria-hidden="true">✓</span>
+          {% if search or status != 'all' or priority_filter != 'all' %}
+            <h3>No matching tasks</h3>
+            <p>Try changing your search or filters.</p>
+          {% else %}
+            <h3>Your list is ready for a first task</h3>
+            <p>Add a task to start building your momentum.</p>
+            <a class="button button-primary" href="#new-task">Create a task</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    </section>
+
+    <aside class="right-column">
+      <section class="side-card add-card" id="new-task">
+        <div class="side-card-heading">
+          <div>
+            <p class="eyebrow">GET IT OUT OF YOUR HEAD</p>
+            <h2>Quick add</h2>
+          </div>
+          <span class="side-card-mark" aria-hidden="true">＋</span>
+        </div>
+        <form class="task-form" method="post" action="{{ url_for('index') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <label for="title">Task title</label>
+          <input id="title" name="title" type="text" maxlength="200"
+                 placeholder="What needs to get done?" required>
+          <label for="description">Description <span class="optional">(optional)</span></label>
+          <textarea id="description" name="description" rows="3" maxlength="2000"
+                    placeholder="Add a few helpful details..."></textarea>
+          <div class="form-row">
+            <div>
+              <label for="due_at">Due date</label>
+              <input id="due_at" name="due_at" type="datetime-local">
+            </div>
+            <div>
+              <label for="priority">Priority</label>
+              <select id="priority" name="priority">
+                {% for option in priorities %}
+                  <option value="{{ option }}"{% if option == 'Medium' %} selected{% endif %}>
+                    {{ option }}
+                  </option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          <label for="category">Category</label>
+          <input id="category" name="category" type="text" maxlength="60"
+                 placeholder="e.g. Work, Personal">
+          <button class="button button-primary form-submit" type="submit">Add task <span aria-hidden="true">→</span></button>
+        </form>
+      </section>
+
+      <section class="side-card progress-card">
+        <div class="side-card-heading">
+          <div>
+            <p class="eyebrow">YOUR MOMENTUM</p>
+            <h2>Progress</h2>
+          </div>
+          <span class="side-card-mark progress-mark" aria-hidden="true">↗</span>
+        </div>
+        <div class="progress-content">
+          <div class="progress-ring" style="--progress: {{ completion }}%">
+            <span>{{ completion }}<small>%</small></span>
+          </div>
+          <div class="progress-copy">
+            <strong>{{ stats.completed }} of {{ stats.total }}</strong>
+            <span>tasks completed</span>
+          </div>
+        </div>
+        <p class="progress-note">Every completed task is a step forward.</p>
+      </section>
+
+      <section class="side-card upcoming-card" id="upcoming">
+        <div class="side-card-heading">
+          <div>
+            <p class="eyebrow">NEXT 7 DAYS</p>
+            <h2>Coming up</h2>
+          </div>
+          <span class="side-card-mark calendar-mark" aria-hidden="true">◷</span>
+        </div>
+        {% if upcoming %}
+          <ul class="upcoming-list">
+            {% for task in upcoming %}
+              <li>
+                <span class="upcoming-dot priority-dot-{{ task.priority|lower }}"></span>
+                <span class="upcoming-info">
+                  <strong>{{ task.title }}</strong>
+                  <time datetime="{{ task.due_at }}">{{ task.due_at|replace("T", " ") }}</time>
+                </span>
+                <span class="upcoming-priority">{{ task.priority }}</span>
+              </li>
+            {% endfor %}
+          </ul>
+        {% else %}
+          <p class="upcoming-empty">No upcoming deadlines. Enjoy the breathing room.</p>
+        {% endif %}
+      </section>
+    </aside>
+  </div>
+{% endblock %}

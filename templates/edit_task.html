@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block title %}Edit task | TaskFlow{% endblock %}
+{% block breadcrumb %}Edit task{% endblock %}
+
+{% block content %}
+  <section class="page-heading">
+    <div>
+      <p class="eyebrow">MAKE IT YOURS</p>
+      <h1>Edit <span>your task.</span></h1>
+      <p class="heading-copy">Update the details and keep moving forward.</p>
+    </div>
+  </section>
+
+  <section class="side-card edit-card">
+    <form class="task-form" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="title">Task title</label>
+      <input id="title" name="title" type="text" maxlength="200"
+             value="{{ task.title }}" required>
+
+      <label for="description">Description <span class="optional">(optional)</span></label>
+      <textarea id="description" name="description" rows="5" maxlength="2000"
+                placeholder="Add a few helpful details...">{{ task.description }}</textarea>
+
+      <div class="form-row">
+        <div>
+          <label for="due_at">Due date</label>
+          <input id="due_at" name="due_at" type="datetime-local"
+                 value="{{ task.due_at or '' }}">
+        </div>
+        <div>
+          <label for="priority">Priority</label>
+          <select id="priority" name="priority">
+            {% for option in priorities %}
+              <option value="{{ option }}"{% if task.priority == option %} selected{% endif %}>
+                {{ option }}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <label for="category">Category</label>
+      <input id="category" name="category" type="text" maxlength="60"
+             value="{{ task.category }}" placeholder="e.g. Work, Personal">
+
+      <div class="edit-actions">
+        <button class="button button-primary" type="submit">Save changes</button>
+        <a class="button button-secondary" href="{{ url_for('index') }}">Cancel</a>
+      </div>
+    </form>
+  </section>
+{% endblock %}

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f8f6">
+  <title>{% block title %}Smart Tasks{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="{{ url_for('index') }}">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" focusable="false">
+            <path d="m5 12.5 4.5 4.5L19 7"></path>
+          </svg>
+        </span>
+        <span>TaskFlow</span>
+      </a>
+
+      <p class="nav-label">WORKSPACE</p>
+      <nav class="side-nav" aria-label="Main navigation">
+        <a class="nav-link{% if active_nav|default('dashboard') == 'dashboard' %} active{% endif %}"
+           href="{{ url_for('index') }}">
+          <span class="nav-icon" aria-hidden="true">▦</span> Dashboard
+        </a>
+        <a class="nav-link" href="{{ url_for('index') }}#task-list">
+          <span class="nav-icon" aria-hidden="true">✓</span> My tasks
+        </a>
+        <a class="nav-link" href="{{ url_for('index') }}#upcoming">
+          <span class="nav-icon" aria-hidden="true">◷</span> Upcoming
+        </a>
+        <a class="nav-link{% if active_nav|default('') == 'edit' %} active{% endif %}"
+           href="{{ url_for('index') }}#new-task">
+          <span class="nav-icon" aria-hidden="true">＋</span> Add a task
+        </a>
+      </nav>
+
+      <div class="sidebar-note">
+        <span class="note-mark" aria-hidden="true">✦</span>
+        <strong>Small steps add up.</strong>
+        <span>Make today count, one task at a time.</span>
+      </div>
+      <a class="sidebar-footer" href="{{ url_for('profile') }}">
+        <span class="avatar" aria-hidden="true">{{ user_initials }}</span>
+        <span><strong>{{ current_user.full_name }}</strong><small>{{ current_user.email }}</small></span>
+      </a>
+    </aside>
+
+    <button class="sidebar-scrim" type="button" aria-label="Close navigation"></button>
+
+    <div class="main-shell">
+      <header class="topbar">
+        <button class="menu-button" type="button" aria-label="Open navigation"
+                aria-expanded="false" aria-controls="sidebar">
+          <span></span><span></span><span></span>
+        </button>
+        <div class="breadcrumbs">Workspace <span>/</span> {% block breadcrumb %}Dashboard{% endblock %}</div>
+        <div class="topbar-actions">
+          <a class="topbar-link" href="{{ url_for('export_tasks') }}">
+            <span aria-hidden="true">↓</span> Export
+          </a>
+          <form method="post" action="{{ url_for('logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="topbar-link sign-out-button" type="submit">Sign out</button>
+          </form>
+        </div>
+      </header>
+
+      <main class="page-content">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            <div class="flash-stack" role="status" aria-live="polite">
+              {% for category, message in messages %}
+                <p class="flash-message {{ category }}">{{ message }}</p>
+              {% endfor %}
+            </div>
+          {% endif %}
+        {% endwith %}
+        {% block content %}{% endblock %}
+      </main>
+      <footer class="page-footer">A little more focus, every day.</footer>
+    </div>
+  </div>
+</body>
+</html>

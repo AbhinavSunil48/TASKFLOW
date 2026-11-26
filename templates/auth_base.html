@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f8f6">
+  <title>{% block title %}TaskFlow{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body class="auth-body">
+  <div class="auth-layout">
+    <aside class="auth-visual">
+      <a class="brand auth-brand" href="{{ url_for('login') }}">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" focusable="false">
+            <path d="m5 12.5 4.5 4.5L19 7"></path>
+          </svg>
+        </span>
+        <span>TaskFlow</span>
+      </a>
+      <div class="auth-promise">
+        <p class="eyebrow">A CLEARER WAY TO GET THINGS DONE</p>
+        <h1>Small steps.<br><span>Real progress.</span></h1>
+        <p>Keep your priorities close, your tasks organized, and your day moving forward.</p>
+      </div>
+      <div class="auth-decoration" aria-hidden="true">
+        <span class="decoration-check">✓</span>
+        <span class="decoration-line"></span>
+        <span class="decoration-dot"></span>
+      </div>
+      <p class="auth-visual-footer">Your work, thoughtfully organized.</p>
+    </aside>
+
+    <main class="auth-main">
+      <a class="brand auth-mobile-brand" href="{{ url_for('login') }}">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" focusable="false">
+            <path d="m5 12.5 4.5 4.5L19 7"></path>
+          </svg>
+        </span>
+        <span>TaskFlow</span>
+      </a>
+      <section class="auth-card">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            <div class="flash-stack" role="status" aria-live="polite">
+              {% for category, message in messages %}
+                <p class="flash-message {{ category }}">{{ message }}</p>
+              {% endfor %}
+            </div>
+          {% endif %}
+        {% endwith %}
+        {% block content %}{% endblock %}
+      </section>
+      <p class="auth-copyright">TaskFlow · Simple, focused task management</p>
+    </main>
+  </div>
+</body>
+</html>

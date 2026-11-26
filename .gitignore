@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+instance/
+.venv/
+venv/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Local database
+instance/
+*.db
+*.sqlite
+*.sqlite3
+
+# Secret configuration
+.env
+.env.*
+!.env.example
+
+# Testing and system files
+.pytest_cache/
+.DS_Store
